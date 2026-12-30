@@ -2,9 +2,9 @@ name = "config-forwarder-bot"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-# Check public source channels every 5 minutes
+# Check public source channels every 1 minutes
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/1 * * * *"]
 
 [vars]
 TARGET_CHANNEL = "@ConfigRayeganIRAN"
