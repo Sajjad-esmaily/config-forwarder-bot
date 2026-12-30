@@ -7,10 +7,10 @@ compatibility_date = "2026-12-01"
 crons = ["*/5 * * * *"]
 
 [vars]
-TARGET_CHANNEL = "@YourChannel"
-BRAND_NAME = "@YourChannel"
+TARGET_CHANNEL = "@ConfigRayeganIRAN"
+BRAND_NAME = "@ConfigRayeganIRAN"
 # Public channels to read, comma-separated, without @ :
-SOURCE_CHANNELS = "channel1,channel2"
+SOURCE_CHANNELS = "ConfigsHUB"
 # Set to "1" to also walk back through the whole channel history
 # (one older page per cron run, needs the D1 binding):
 BACKFILL = "0"
