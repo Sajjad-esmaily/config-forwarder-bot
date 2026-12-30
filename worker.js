@@ -60,16 +60,36 @@ async function tg(env, method, body) {
   return res.json();
 }
 
+
+// Canonical form for dedupe: same server with a different display name
+// (fragment / vmess "ps") must count as the same config.
+function canonicalConfig(cfg) {
+  const trimmed = cfg.trim();
+  if (trimmed.startsWith("vmess://")) {
+    try {
+      const json = JSON.parse(atob(trimmed.slice(8)));
+      delete json.ps;
+      return "vmess://" + JSON.stringify(json, Object.keys(json).sort());
+    } catch { return trimmed.split("#")[0]; }
+  }
+  const base = trimmed.split("#")[0];
+  const q = base.indexOf("?");
+  if (q === -1) return base;
+  const params = base.slice(q + 1).split("&").filter(Boolean).sort();
+  return base.slice(0, q) + "?" + params.join("&");
+}
+
 async function postConfigs(env, configs) {
   let posted = 0;
   for (const cfg of configs) {
     const renamed = renameConfig(cfg, env.BRAND_NAME || "MyChannel");
+    let key = null;
     if (env.DB) {
-      const key = await sha256(renamed);
+      key = await sha256(canonicalConfig(cfg));
       await env.DB.prepare("CREATE TABLE IF NOT EXISTS seen (hash TEXT PRIMARY KEY)").run();
-      const existing = await env.DB.prepare("SELECT hash FROM seen WHERE hash = ?").bind(key).first();
-      if (existing) continue;
-      await env.DB.prepare("INSERT INTO seen (hash) VALUES (?)").bind(key).run();
+      // Atomic claim: if cron and userbot race, only one insert succeeds.
+      const claim = await env.DB.prepare("INSERT OR IGNORE INTO seen (hash) VALUES (?)").bind(key).run();
+      if (!claim.meta || claim.meta.changes === 0) continue;
     }
     const res = await tg(env, "sendMessage", {
       chat_id: env.TARGET_CHANNEL,
@@ -77,6 +97,10 @@ async function postConfigs(env, configs) {
       parse_mode: "Markdown",
     });
     if (res.ok) posted++;
+    else if (env.DB && key) {
+      // Sending failed: release the claim so a later scan can retry.
+      await env.DB.prepare("DELETE FROM seen WHERE hash = ?").bind(key).run();
+    }
   }
   return posted;
 }
@@ -131,7 +155,13 @@ async function scanPublicChannels(env) {
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(scanPublicChannels(env));
+    // Cron minimum is 1 minute; scan twice per run for an effective
+    // 30-second interval.
+    ctx.waitUntil((async () => {
+      await scanPublicChannels(env);
+      await new Promise((r) => setTimeout(r, 30000));
+      await scanPublicChannels(env);
+    })());
   },
 
   async fetch(request, env) {
