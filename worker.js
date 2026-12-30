@@ -28,7 +28,7 @@ function renameConfig(config, brand) {
       return "vmess://" + btoa(unescape(encodeURIComponent(JSON.stringify(data))));
     } catch (e) { /* fall through */ }
   }
-  return config.split("#")[0] + "#" + encodeURIComponent(brand);
+  return config.split("#")[0] + "#" + brand;
 }
 
 function decodeEntities(text) {
@@ -149,7 +149,7 @@ async function postConfigs(env, configs) {
       for (const cfg of chunk) {
         const info = env.GEOIP === "0" ? { flag: "" } : await countryInfo(configHost(cfg));
         if (info.nameEn) tags.add("#" + info.nameEn.replace(/_/g, "\\_"));
-        parts.push(renameConfig(cfg, info.flag ? `${info.flag} ${brand}` : brand));
+        parts.push(renameConfig(cfg, info.flag ? `[${info.flag}]${brand}` : brand));
       }
       const res = await tg(env, "sendMessage", {
         chat_id: env.TARGET_CHANNEL,
@@ -191,7 +191,7 @@ async function postConfigs(env, configs) {
     const tags = new Set();
     const parts = batch.map((row) => {
       if (row.name_en) tags.add("#" + row.name_en.replace(/_/g, "\\_"));
-      const name = row.flag ? `${row.flag} ${brand}` : brand;
+      const name = row.flag ? `[${row.flag}]${brand}` : brand;
       return renameConfig(row.cfg, name);
     });
     const res = await tg(env, "sendMessage", {
