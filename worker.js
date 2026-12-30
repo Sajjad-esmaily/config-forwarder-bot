@@ -148,7 +148,7 @@ async function postConfigs(env, configs) {
       const tags = new Set();
       for (const cfg of chunk) {
         const info = env.GEOIP === "0" ? { flag: "" } : await countryInfo(configHost(cfg));
-        if (info.nameEn) tags.add("#" + info.nameEn);
+        if (info.nameEn) tags.add("#" + info.nameEn.replace(/_/g, "\\_"));
         parts.push("```\n" + renameConfig(cfg, info.flag ? `${info.flag} ${brand}` : brand) + "\n```");
       }
       const res = await tg(env, "sendMessage", {
@@ -190,7 +190,7 @@ async function postConfigs(env, configs) {
     if (batch.length < BATCH) break;
     const tags = new Set();
     const parts = batch.map((row) => {
-      if (row.name_en) tags.add("#" + row.name_en);
+      if (row.name_en) tags.add("#" + row.name_en.replace(/_/g, "\\_"));
       const name = row.flag ? `${row.flag} ${brand}` : brand;
       return "```\n" + renameConfig(row.cfg, name) + "\n```";
     });
