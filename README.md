@@ -12,14 +12,18 @@ credit to run out.
 
 ## How it works
 
-1. You add the bot to source groups (Privacy Mode off in BotFather).
-2. Telegram sends every group message to the Worker through a webhook.
+1. Groups: you add the bot to source groups (Privacy Mode off in BotFather)
+   and Telegram sends every message to the Worker through a webhook.
+2. Public channels: list them in `SOURCE_CHANNELS` and a cron trigger reads
+   their public preview page (`t.me/s/<channel>`) every 5 minutes. No
+   membership or admin permission needed.
 3. The Worker extracts config links, replaces the config name with your
    brand, checks D1 for duplicates, and posts new configs to your channel.
 
-> Note: a bot can only read groups it is a member of. For a source channel,
-> the bot must be an admin of that channel. Only repost configs you own or
-> have permission to share.
+> Note: public groups have no preview page, so a bot can only read groups
+> it is a member of, and many groups do not let members add bots. Public
+> channels are the reliable source. Only repost configs you own or have
+> permission to share.
 
 ## Deploy
 
@@ -59,6 +63,7 @@ dashboard. Never commit secrets to GitHub.
 | `TARGET_CHANNEL` | Variable | Destination channel, e.g. `@ConfigRayegan` |
 | `BRAND_NAME` | Variable | Name stamped on configs, e.g. `@ConfigRayegan` |
 | `SOURCE_CHAT_IDS` | Variable (optional) | Comma-separated source group IDs; empty = all groups |
+| `SOURCE_CHANNELS` | Variable | Public channels to scan via cron, comma-separated, without `@` |
 
 Send `/id` inside a group to get its chat ID.
 
@@ -129,7 +134,9 @@ https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=<WORKER_URL>&secret_token
 اگر `{"ok":true}` دیدید، ربات وصل شده است. این آدرس شامل توکن است؛ برای
 کسی نفرستید.
 
-۵. برای حذف دائمی کانفیگ تکراری، یک دیتابیس **D1** بسازید و در
+۵. برای خواندن کانال‌های عمومی بدون عضویت، آیدی آن‌ها را بدون `@` در متغیر `SOURCE_CHANNELS` با کاما جدا کنید؛ ربات هر ۵ دقیقه صفحه پیش‌نمایش عمومی آن‌ها را چک می‌کند. گروه عمومی چنین صفحه‌ای ندارد و ربات باید عضوش باشد.
+
+۶. برای حذف دائمی کانفیگ تکراری، یک دیتابیس **D1** بسازید و در
 **Settings ← Bindings** با اسم `DB` به Worker وصل کنید. جدول خودکار
 ساخته می‌شود.
 

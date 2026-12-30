@@ -2,12 +2,24 @@ name = "config-forwarder-bot"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-[vars]
-TARGET_CHANNEL = "@ConfigRayeganIRAN"
-BRAND_NAME = "@ConfigRayeganIRAN"
-# SOURCE_CHAT_IDS = "-1001111111111,-1002222222222"
+# Check public source channels every 5 minutes
+[triggers]
+crons = ["*/5 * * * *"]
 
-# Optional permanent duplicate removal:
+[vars]
+TARGET_CHANNEL = "@YourChannel"
+BRAND_NAME = "@YourChannel"
+# Public channels to read, comma-separated, without @ :
+SOURCE_CHANNELS = "channel1,channel2"
+# Set to "1" to also walk back through the whole channel history
+# (one older page per cron run, needs the D1 binding):
+BACKFILL = "0"
+# SOURCE_CHAT_IDS = "-1001111111111,-1002222222222"
+# Numeric Telegram IDs allowed to forward configs to the bot in private
+# chat (you, plus your userbot account). Comma-separated:
+# ADMIN_IDS = "123456789,987654321"
+
+# Optional permanent duplicate removal (recommended with cron):
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "config-bot"

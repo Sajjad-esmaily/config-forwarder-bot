@@ -1,7 +1,18 @@
 // Config forwarder bot on Cloudflare Workers (free, always on, no sleep).
-// Telegram sends each update to this Worker via webhook. Configs found in
-// source groups are renamed with your brand and posted to your channel.
-// Optional D1 binding "DB" removes duplicates permanently.
+//
+// Three ways configs are collected:
+// 1. Webhook: groups the bot is a member of (Privacy Mode off).
+// 2. Forward: the admin forwards any group message to the bot in private
+//    chat; the bot extracts and posts its configs. Works for groups the
+//    bot cannot join.
+// 3. Cron: public channels listed in SOURCE_CHANNELS are read through
+//    Telegram's public preview page (t.me/s/<channel>) every few minutes.
+//    No membership or admin permission needed. Public groups have no such
+//    preview, so groups still need the bot as a member.
+//
+// Configs are renamed with your brand and posted to your channel.
+// Optional D1 binding "DB" removes duplicates permanently (recommended
+// when cron is on, otherwise old configs may be reposted).
 
 const CONFIG_RE = /(?:vmess|vless|trojan|ss|ssr|hysteria2|hy2|tuic):\/\/[^\s<>()\[\]{}|"'`]+/gi;
 
@@ -17,13 +28,18 @@ function renameConfig(config, brand) {
       return "vmess://" + btoa(unescape(encodeURIComponent(JSON.stringify(data))));
     } catch (e) { /* fall through */ }
   }
-  const base = config.split("#")[0];
-  return base + "#" + encodeURIComponent(brand);
+  return config.split("#")[0] + "#" + encodeURIComponent(brand);
+}
+
+function decodeEntities(text) {
+  return text
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ");
 }
 
 function extractConfigs(text) {
   const found = [];
-  for (const m of (text || "").matchAll(CONFIG_RE)) {
+  for (const m of decodeEntities(text || "").matchAll(CONFIG_RE)) {
     const cfg = m[0].replace(/[.,!?;:'"]+$/, "");
     if (!found.includes(cfg)) found.push(cfg);
   }
@@ -44,10 +60,96 @@ async function tg(env, method, body) {
   return res.json();
 }
 
+async function postConfigs(env, configs) {
+  let posted = 0;
+  for (const cfg of configs) {
+    const renamed = renameConfig(cfg, env.BRAND_NAME || "MyChannel");
+    if (env.DB) {
+      const key = await sha256(renamed);
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS seen (hash TEXT PRIMARY KEY)").run();
+      const existing = await env.DB.prepare("SELECT hash FROM seen WHERE hash = ?").bind(key).first();
+      if (existing) continue;
+      await env.DB.prepare("INSERT INTO seen (hash) VALUES (?)").bind(key).run();
+    }
+    const res = await tg(env, "sendMessage", {
+      chat_id: env.TARGET_CHANNEL,
+      text: "```\n" + renamed + "\n```\n" + (env.BRAND_NAME || ""),
+      parse_mode: "Markdown",
+    });
+    if (res.ok) posted++;
+  }
+  return posted;
+}
+
+async function fetchPreview(channel, before) {
+  const url = `https://t.me/s/${channel}` + (before ? `?before=${before}` : "");
+  const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0" } });
+  if (!res.ok) return null;
+  return res.text();
+}
+
+function oldestPostId(html, channel) {
+  // Preview pages tag each post with data-post="channel/123"
+  const ids = [...html.matchAll(new RegExp(`data-post="${channel}/(\\d+)"`, "g"))]
+    .map((m) => parseInt(m[1], 10));
+  return ids.length ? Math.min(...ids) : null;
+}
+
+async function scanPublicChannels(env) {
+  const channels = (env.SOURCE_CHANNELS || "")
+    .split(",").map((s) => s.trim().replace(/^@/, "")).filter(Boolean);
+  for (const channel of channels) {
+    try {
+      // 1) newest posts
+      const latest = await fetchPreview(channel, null);
+      if (latest) await postConfigs(env, extractConfigs(latest));
+
+      // 2) backfill: walk one page older each run until the first post.
+      // Needs D1 to remember the cursor; set BACKFILL="1" to enable.
+      if (env.DB && env.BACKFILL === "1") {
+        await env.DB.prepare(
+          "CREATE TABLE IF NOT EXISTS cursors (channel TEXT PRIMARY KEY, before_id INTEGER)"
+        ).run();
+        const row = await env.DB.prepare(
+          "SELECT before_id FROM cursors WHERE channel = ?").bind(channel).first();
+        const before = row ? row.before_id : oldestPostId(latest || "", channel);
+        if (before && before > 1) {
+          const page = await fetchPreview(channel, before);
+          if (page) {
+            await postConfigs(env, extractConfigs(page));
+            const next = oldestPostId(page, channel);
+            await env.DB.prepare(
+              "INSERT INTO cursors (channel, before_id) VALUES (?, ?) " +
+              "ON CONFLICT(channel) DO UPDATE SET before_id = excluded.before_id"
+            ).bind(channel, next && next < before ? next : 1).run();
+          }
+        }
+      }
+    } catch (e) { /* skip this channel this round */ }
+  }
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(scanPublicChannels(env));
+  },
+
   async fetch(request, env) {
-    const url = new URL(request.url);
     if (request.method !== "POST") return new Response("Config bot is running ✅");
+    // Direct collect endpoint for the userbot: it sends configs over HTTPS
+    // instead of messaging the bot in Telegram, so the account never sends
+    // any Telegram message. Protected by COLLECT_SECRET.
+    if (new URL(request.url).pathname === "/collect") {
+      if (!env.COLLECT_SECRET ||
+          request.headers.get("x-collect-secret") !== env.COLLECT_SECRET) {
+        return new Response("forbidden", { status: 403 });
+      }
+      let body;
+      try { body = await request.json(); } catch { return new Response("bad json", { status: 400 }); }
+      const configs = Array.isArray(body.configs) ? body.configs : [];
+      const posted = await postConfigs(env, configs.flatMap((c) => extractConfigs(c)));
+      return Response.json({ ok: true, posted });
+    }
     if (env.WEBHOOK_SECRET &&
         request.headers.get("x-telegram-bot-api-secret-token") !== env.WEBHOOK_SECRET) {
       return new Response("forbidden", { status: 403 });
@@ -64,28 +166,25 @@ export default {
       return new Response("ok");
     }
     if (String(chatId) === String(env.TARGET_CHANNEL)) return new Response("ok");
+    // Private chat: only the admin may feed configs by forwarding messages.
+    if (message.chat.type === "private") {
+      const admins = (env.ADMIN_IDS || env.ADMIN_ID || "")
+        .split(",").map((x) => x.trim()).filter(Boolean);
+      if (admins.includes(String(message.from.id))) {
+        const posted = await postConfigs(env, extractConfigs(text));
+        await tg(env, "sendMessage", {
+          chat_id: chatId,
+          text: posted ? `✅ ${posted} config(s) posted to the channel.`
+                       : "No new config found in that message.",
+        });
+      }
+      return new Response("ok");
+    }
     if (env.SOURCE_CHAT_IDS) {
       const allowed = env.SOURCE_CHAT_IDS.split(",").map((s) => s.trim());
       if (!allowed.includes(String(chatId))) return new Response("ok");
     }
-    for (const cfg of extractConfigs(text)) {
-      const renamed = renameConfig(cfg, env.BRAND_NAME || "MyChannel");
-      if (env.DB) {
-        const key = await sha256(renamed);
-        await env.DB.prepare(
-          "CREATE TABLE IF NOT EXISTS seen (hash TEXT PRIMARY KEY)"
-        ).run();
-        const existing = await env.DB.prepare("SELECT hash FROM seen WHERE hash = ?")
-          .bind(key).first();
-        if (existing) continue;
-        await env.DB.prepare("INSERT INTO seen (hash) VALUES (?)").bind(key).run();
-      }
-      await tg(env, "sendMessage", {
-        chat_id: env.TARGET_CHANNEL,
-        text: "```\n" + renamed + "\n```\n" + (env.BRAND_NAME || ""),
-        parse_mode: "Markdown",
-      });
-    }
+    await postConfigs(env, extractConfigs(text));
     return new Response("ok");
   },
 };
