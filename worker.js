@@ -149,11 +149,11 @@ async function postConfigs(env, configs) {
       for (const cfg of chunk) {
         const info = env.GEOIP === "0" ? { flag: "" } : await countryInfo(configHost(cfg));
         if (info.nameEn) tags.add("#" + info.nameEn.replace(/_/g, "\\_"));
-        parts.push("```\n" + renameConfig(cfg, info.flag ? `${info.flag} ${brand}` : brand) + "\n```");
+        parts.push(renameConfig(cfg, info.flag || brand));
       }
       const res = await tg(env, "sendMessage", {
         chat_id: env.TARGET_CHANNEL,
-        text: parts.join("\n") + "\n" + brand + (tags.size ? "\n" + [...tags].join(" ") : ""),
+        text: "```\n" + parts.join("\n") + "\n```\n" + brand + (tags.size ? "\n" + [...tags].join(" ") : ""),
         parse_mode: "Markdown",
       });
       if (res.ok) posted += chunk.length;
@@ -191,12 +191,12 @@ async function postConfigs(env, configs) {
     const tags = new Set();
     const parts = batch.map((row) => {
       if (row.name_en) tags.add("#" + row.name_en.replace(/_/g, "\\_"));
-      const name = row.flag ? `${row.flag} ${brand}` : brand;
-      return "```\n" + renameConfig(row.cfg, name) + "\n```";
+      const name = row.flag || brand;
+      return renameConfig(row.cfg, name);
     });
     const res = await tg(env, "sendMessage", {
       chat_id: env.TARGET_CHANNEL,
-      text: parts.join("\n") + "\n" + brand + (tags.size ? "\n" + [...tags].join(" ") : ""),
+      text: "```\n" + parts.join("\n") + "\n```\n" + brand + (tags.size ? "\n" + [...tags].join(" ") : ""),
       parse_mode: "Markdown",
     });
     if (!res.ok) break; // keep the batch queued; next run retries
