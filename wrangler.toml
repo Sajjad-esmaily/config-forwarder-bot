@@ -3,8 +3,8 @@ main = "worker.js"
 compatibility_date = "2026-12-01"
 
 [vars]
-TARGET_CHANNEL = "@YourChannel"
-BRAND_NAME = "@YourChannel"
+TARGET_CHANNEL = "@ConfigRayeganIRAN"
+BRAND_NAME = "@ConfigRayeganIRAN"
 # SOURCE_CHAT_IDS = "-1001111111111,-1002222222222"
 
 # Optional permanent duplicate removal:
