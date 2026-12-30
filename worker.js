@@ -1,7 +1,18 @@
 // Config forwarder bot on Cloudflare Workers (free, always on, no sleep).
-// Telegram sends each update to this Worker via webhook. Configs found in
-// source groups are renamed with your brand and posted to your channel.
-// Optional D1 binding "DB" removes duplicates permanently.
+//
+// Three ways configs are collected:
+// 1. Webhook: groups the bot is a member of (Privacy Mode off).
+// 2. Forward: the admin forwards any group message to the bot in private
+//    chat; the bot extracts and posts its configs. Works for groups the
+//    bot cannot join.
+// 3. Cron: public channels listed in SOURCE_CHANNELS are read through
+//    Telegram's public preview page (t.me/s/<channel>) every few minutes.
+//    No membership or admin permission needed. Public groups have no such
+//    preview, so groups still need the bot as a member.
+//
+// Configs are renamed with your brand and posted to your channel.
+// Optional D1 binding "DB" removes duplicates permanently (recommended
+// when cron is on, otherwise old configs may be reposted).
 
 const CONFIG_RE = /(?:vmess|vless|trojan|ss|ssr|hysteria2|hy2|tuic):\/\/[^\s<>()\[\]{}|"'`]+/gi;
 
@@ -17,13 +28,18 @@ function renameConfig(config, brand) {
       return "vmess://" + btoa(unescape(encodeURIComponent(JSON.stringify(data))));
     } catch (e) { /* fall through */ }
   }
-  const base = config.split("#")[0];
-  return base + "#" + encodeURIComponent(brand);
+  return config.split("#")[0] + "#" + encodeURIComponent(brand);
+}
+
+function decodeEntities(text) {
+  return text
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ");
 }
 
 function extractConfigs(text) {
   const found = [];
-  for (const m of (text || "").matchAll(CONFIG_RE)) {
+  for (const m of decodeEntities(text || "").matchAll(CONFIG_RE)) {
     const cfg = m[0].replace(/[.,!?;:'"]+$/, "");
     if (!found.includes(cfg)) found.push(cfg);
   }
@@ -44,10 +60,229 @@ async function tg(env, method, body) {
   return res.json();
 }
 
+
+// Canonical form for dedupe: same server with a different display name
+// (fragment / vmess "ps") must count as the same config.
+function canonicalConfig(cfg) {
+  const trimmed = cfg.trim();
+  if (trimmed.startsWith("vmess://")) {
+    try {
+      const json = JSON.parse(atob(trimmed.slice(8)));
+      delete json.ps;
+      return "vmess://" + JSON.stringify(json, Object.keys(json).sort());
+    } catch { return trimmed.split("#")[0]; }
+  }
+  const base = trimmed.split("#")[0];
+  const q = base.indexOf("?");
+  if (q === -1) return base;
+  const params = base.slice(q + 1).split("&").filter(Boolean).sort();
+  return base.slice(0, q) + "?" + params.join("&");
+}
+
+
+// --- Server country lookup (flag in the config name) ---
+function configHost(cfg) {
+  try {
+    if (cfg.startsWith("vmess://")) {
+      const payload = cfg.slice(8).split("#")[0];
+      const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
+      return JSON.parse(atob(padded)).add || null;
+    }
+    return new URL(cfg).hostname || null;
+  } catch { return null; }
+}
+
+function flagEmoji(countryCode) {
+  if (!countryCode || countryCode.length !== 2) return "";
+  return [...countryCode.toUpperCase()]
+    .map((c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 65))
+    .join("");
+}
+
+
+const COUNTRY_FA = {
+  DE: "آلمان", NL: "هلند", FR: "فرانسه", GB: "انگلیس", US: "آمریکا",
+  CA: "کانادا", FI: "فنلاند", SE: "سوئد", CH: "سوئیس", AT: "اتریش",
+  PL: "لهستان", CZ: "چک", RO: "رومانی", BG: "بلغارستان", TR: "ترکیه",
+  AE: "امارات", SG: "سنگاپور", JP: "ژاپن", KR: "کره", HK: "هنگ_کنگ",
+  IN: "هند", RU: "روسیه", UA: "اوکراین", ES: "اسپانیا", IT: "ایتالیا",
+  BE: "بلژیک", DK: "دانمارک", NO: "نروژ", IE: "ایرلند", LT: "لیتوانی",
+  LV: "لتونی", EE: "استونی", HU: "مجارستان", GR: "یونان", PT: "پرتغال",
+  AU: "استرالیا", BR: "برزیل", MX: "مکزیک", ZA: "آفریقای_جنوبی",
+  IL: "اسرائیل", QA: "قطر", KZ: "قزاقستان", GE: "گرجستان", AM: "ارمنستان",
+  AZ: "آذربایجان", MD: "مولداوی", RS: "صربستان", HR: "کرواسی", SK: "اسلواکی",
+  SI: "اسلوونی", LU: "لوکزامبورگ", IS: "ایسلند", MT: "مالت", CY: "قبرس",
+};
+
+const geoCache = new Map();
+async function countryInfo(host) {
+  if (!host) return { flag: "", code: "", nameFa: "", nameEn: "" };
+  if (geoCache.has(host)) return geoCache.get(host);
+  let info = { flag: "", code: "", nameFa: "", nameEn: "" };
+  try {
+    const res = await fetch(
+      `http://ip-api.com/json/${encodeURIComponent(host)}?fields=status,country,countryCode`);
+    const data = await res.json();
+    if (data.status === "success") {
+      info = {
+        flag: flagEmoji(data.countryCode),
+        code: data.countryCode,
+        nameFa: COUNTRY_FA[data.countryCode] || "",
+        nameEn: (data.country || "").replace(/\s+/g, "_"),
+      };
+    }
+  } catch { /* lookup is best-effort */ }
+  geoCache.set(host, info);
+  return info;
+}
+
+async function postConfigs(env, configs) {
+  const brand = env.BRAND_NAME || "MyChannel";
+  const BATCH = 5;
+  if (!env.DB) {
+    // No D1: no queue/dedupe possible, post what we have in batches.
+    let posted = 0;
+    for (let i = 0; i < configs.length; i += BATCH) {
+      const chunk = configs.slice(i, i + BATCH);
+      const parts = [];
+      const tags = new Set();
+      for (const cfg of chunk) {
+        const info = env.GEOIP === "0" ? { flag: "" } : await countryInfo(configHost(cfg));
+        if (info.nameEn) tags.add("#" + info.nameEn);
+        parts.push("```\n" + renameConfig(cfg, info.flag ? `${info.flag} ${brand}` : brand) + "\n```");
+      }
+      const res = await tg(env, "sendMessage", {
+        chat_id: env.TARGET_CHANNEL,
+        text: parts.join("\n") + "\n" + brand + (tags.size ? "\n" + [...tags].join(" ") : ""),
+        parse_mode: "Markdown",
+      });
+      if (res.ok) posted += chunk.length;
+    }
+    return posted;
+  }
+
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS seen (hash TEXT PRIMARY KEY)").run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT, cfg TEXT, flag TEXT, name_fa TEXT, name_en TEXT)"
+  ).run();
+
+  // 1) Claim new configs and queue them. Nothing is posted until at
+  //    least BATCH configs are waiting.
+  for (const cfg of configs) {
+    const key = await sha256(canonicalConfig(cfg));
+    const claim = await env.DB.prepare("INSERT OR IGNORE INTO seen (hash) VALUES (?)").bind(key).run();
+    if (!claim.meta || claim.meta.changes === 0) continue;
+    const info = env.GEOIP === "0"
+      ? { flag: "", nameFa: "", nameEn: "" }
+      : await countryInfo(configHost(cfg));
+    await env.DB.prepare(
+      "INSERT INTO pending (cfg, flag, name_fa, name_en) VALUES (?, ?, ?, ?)"
+    ).bind(cfg, info.flag, info.nameFa, info.nameEn).run();
+  }
+
+  // 2) Flush full batches of 5, oldest first.
+  let posted = 0;
+  while (true) {
+    const rows = await env.DB.prepare(
+      "SELECT id, cfg, flag, name_fa, name_en FROM pending ORDER BY id LIMIT ?"
+    ).bind(BATCH).all();
+    const batch = rows.results || [];
+    if (batch.length < BATCH) break;
+    const tags = new Set();
+    const parts = batch.map((row) => {
+      if (row.name_en) tags.add("#" + row.name_en);
+      const name = row.flag ? `${row.flag} ${brand}` : brand;
+      return "```\n" + renameConfig(row.cfg, name) + "\n```";
+    });
+    const res = await tg(env, "sendMessage", {
+      chat_id: env.TARGET_CHANNEL,
+      text: parts.join("\n") + "\n" + brand + (tags.size ? "\n" + [...tags].join(" ") : ""),
+      parse_mode: "Markdown",
+    });
+    if (!res.ok) break; // keep the batch queued; next run retries
+    const ids = batch.map((row) => row.id).join(",");
+    await env.DB.prepare(`DELETE FROM pending WHERE id IN (${ids})`).run();
+    posted += batch.length;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return posted;
+}
+
+async function fetchPreview(channel, before) {
+  const url = `https://t.me/s/${channel}` + (before ? `?before=${before}` : "");
+  const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0" } });
+  if (!res.ok) return null;
+  return res.text();
+}
+
+function oldestPostId(html, channel) {
+  // Preview pages tag each post with data-post="channel/123"
+  const ids = [...html.matchAll(new RegExp(`data-post="${channel}/(\\d+)"`, "g"))]
+    .map((m) => parseInt(m[1], 10));
+  return ids.length ? Math.min(...ids) : null;
+}
+
+async function scanPublicChannels(env) {
+  const channels = (env.SOURCE_CHANNELS || "")
+    .split(",").map((s) => s.trim().replace(/^@/, "")).filter(Boolean);
+  for (const channel of channels) {
+    try {
+      // 1) newest posts
+      const latest = await fetchPreview(channel, null);
+      if (latest) await postConfigs(env, extractConfigs(latest));
+
+      // 2) backfill: walk one page older each run until the first post.
+      // Needs D1 to remember the cursor; set BACKFILL="1" to enable.
+      if (env.DB && env.BACKFILL === "1") {
+        await env.DB.prepare(
+          "CREATE TABLE IF NOT EXISTS cursors (channel TEXT PRIMARY KEY, before_id INTEGER)"
+        ).run();
+        const row = await env.DB.prepare(
+          "SELECT before_id FROM cursors WHERE channel = ?").bind(channel).first();
+        const before = row ? row.before_id : oldestPostId(latest || "", channel);
+        if (before && before > 1) {
+          const page = await fetchPreview(channel, before);
+          if (page) {
+            await postConfigs(env, extractConfigs(page));
+            const next = oldestPostId(page, channel);
+            await env.DB.prepare(
+              "INSERT INTO cursors (channel, before_id) VALUES (?, ?) " +
+              "ON CONFLICT(channel) DO UPDATE SET before_id = excluded.before_id"
+            ).bind(channel, next && next < before ? next : 1).run();
+          }
+        }
+      }
+    } catch (e) { /* skip this channel this round */ }
+  }
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    // Cron minimum is 1 minute; scan twice per run for an effective
+    // 30-second interval.
+    ctx.waitUntil((async () => {
+      await scanPublicChannels(env);
+      await new Promise((r) => setTimeout(r, 30000));
+      await scanPublicChannels(env);
+    })());
+  },
+
   async fetch(request, env) {
-    const url = new URL(request.url);
     if (request.method !== "POST") return new Response("Config bot is running ✅");
+    // Direct collect endpoint for the userbot: it sends configs over HTTPS
+    // instead of messaging the bot in Telegram, so the account never sends
+    // any Telegram message. Protected by COLLECT_SECRET.
+    if (new URL(request.url).pathname === "/collect") {
+      if (!env.COLLECT_SECRET ||
+          request.headers.get("x-collect-secret") !== env.COLLECT_SECRET) {
+        return new Response("forbidden", { status: 403 });
+      }
+      let body;
+      try { body = await request.json(); } catch { return new Response("bad json", { status: 400 }); }
+      const configs = Array.isArray(body.configs) ? body.configs : [];
+      const posted = await postConfigs(env, configs.flatMap((c) => extractConfigs(c)));
+      return Response.json({ ok: true, posted });
+    }
     if (env.WEBHOOK_SECRET &&
         request.headers.get("x-telegram-bot-api-secret-token") !== env.WEBHOOK_SECRET) {
       return new Response("forbidden", { status: 403 });
@@ -64,28 +299,25 @@ export default {
       return new Response("ok");
     }
     if (String(chatId) === String(env.TARGET_CHANNEL)) return new Response("ok");
+    // Private chat: only the admin may feed configs by forwarding messages.
+    if (message.chat.type === "private") {
+      const admins = (env.ADMIN_IDS || env.ADMIN_ID || "")
+        .split(",").map((x) => x.trim()).filter(Boolean);
+      if (admins.includes(String(message.from.id))) {
+        const posted = await postConfigs(env, extractConfigs(text));
+        await tg(env, "sendMessage", {
+          chat_id: chatId,
+          text: posted ? `✅ ${posted} config(s) posted to the channel.`
+                       : "No new config found in that message.",
+        });
+      }
+      return new Response("ok");
+    }
     if (env.SOURCE_CHAT_IDS) {
       const allowed = env.SOURCE_CHAT_IDS.split(",").map((s) => s.trim());
       if (!allowed.includes(String(chatId))) return new Response("ok");
     }
-    for (const cfg of extractConfigs(text)) {
-      const renamed = renameConfig(cfg, env.BRAND_NAME || "MyChannel");
-      if (env.DB) {
-        const key = await sha256(renamed);
-        await env.DB.prepare(
-          "CREATE TABLE IF NOT EXISTS seen (hash TEXT PRIMARY KEY)"
-        ).run();
-        const existing = await env.DB.prepare("SELECT hash FROM seen WHERE hash = ?")
-          .bind(key).first();
-        if (existing) continue;
-        await env.DB.prepare("INSERT INTO seen (hash) VALUES (?)").bind(key).run();
-      }
-      await tg(env, "sendMessage", {
-        chat_id: env.TARGET_CHANNEL,
-        text: "```\n" + renamed + "\n```\n" + (env.BRAND_NAME || ""),
-        parse_mode: "Markdown",
-      });
-    }
+    await postConfigs(env, extractConfigs(text));
     return new Response("ok");
   },
 };
