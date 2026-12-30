@@ -20,7 +20,7 @@ BACKFILL = "0"
 # ADMIN_IDS = "123456789,987654321"
 
 # Optional permanent duplicate removal (recommended with cron):
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "config-bot"
-# database_id = "PASTE_DATABASE_ID_HERE"
+[[d1_databases]]
+binding = "DB"
+database_name = "config-bot"
+database_id = "ed95c6a6-9f3c-47dd-8ee4-5b2d36363387"
