@@ -136,6 +136,16 @@ async function countryInfo(host) {
   return info;
 }
 
+
+function postText(parts, tags, brand) {
+  // MarkdownV2: configs in one code block, hashtags, then a colored
+  // blockquote footer whose Join text links to the channel.
+  const code = parts.map((c) => c.replace(/\\/g, "\\\\").replace(/`/g, "\\`")).join("\n");
+  const username = brand.replace(/^@/, "");
+  const footer = `>✦ [Join ➜ ${brand}](https://t.me/${username})`;
+  return "```\n" + code + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n" + footer;
+}
+
 async function postConfigs(env, configs) {
   const brand = env.BRAND_NAME || "MyChannel";
   const BATCH = 5;
@@ -153,8 +163,8 @@ async function postConfigs(env, configs) {
       }
       const res = await tg(env, "sendMessage", {
         chat_id: env.TARGET_CHANNEL,
-        text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n> ✦ Join ➜ " + brand,
-        parse_mode: "Markdown",
+        text: postText(parts, tags, brand),
+        parse_mode: "MarkdownV2",
       });
       if (res.ok) posted += chunk.length;
     }
@@ -200,8 +210,8 @@ async function postConfigs(env, configs) {
     });
     const res = await tg(env, "sendMessage", {
       chat_id: env.TARGET_CHANNEL,
-      text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n> ✦ Join ➜ " + brand,
-      parse_mode: "Markdown",
+      text: postText(parts, tags, brand),
+      parse_mode: "MarkdownV2",
     });
     if (!res.ok) {
       // Sending failed: put the claimed batch back for a later retry.
