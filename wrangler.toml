@@ -10,7 +10,7 @@ crons = ["*/1 * * * *"]
 TARGET_CHANNEL = "@ConfigRayeganIRAN"
 BRAND_NAME = "@ConfigRayeganIRAN"
 # Public channels to read, comma-separated, without @ :
-SOURCE_CHANNELS = "ConfigsHUB"
+# SOURCE_CHANNELS = ""
 # Set to "1" to also walk back through the whole channel history
 # (one older page per cron run, needs the D1 binding):
 BACKFILL = "0"
