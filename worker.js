@@ -146,6 +146,24 @@ function postText(parts, tags, brand) {
   return "```\n" + code + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n" + footer;
 }
 
+
+async function sendPost(env, parts, tags, brand) {
+  const res = await tg(env, "sendMessage", {
+    chat_id: env.TARGET_CHANNEL,
+    text: postText(parts, tags, brand),
+    parse_mode: "MarkdownV2",
+  });
+  if (res.ok) return res;
+  console.log("MarkdownV2 send failed:", JSON.stringify(res));
+  // Fallback: plain legacy format so one bad batch cannot stall the queue.
+  return tg(env, "sendMessage", {
+    chat_id: env.TARGET_CHANNEL,
+    text: "```\n" + parts.join("\n") + "\n```" +
+      (tags.size ? "\n" + [...tags].join(" ") : "") + "\n" + brand,
+    parse_mode: "Markdown",
+  });
+}
+
 async function postConfigs(env, configs) {
   const brand = env.BRAND_NAME || "MyChannel";
   const BATCH = 5;
@@ -161,11 +179,7 @@ async function postConfigs(env, configs) {
         if (info.nameEn) tags.add("#" + info.nameEn.replace(/_/g, "\\_"));
         parts.push(renameConfig(cfg, info.flag ? `[${info.flag}]${brand}` : brand));
       }
-      const res = await tg(env, "sendMessage", {
-        chat_id: env.TARGET_CHANNEL,
-        text: postText(parts, tags, brand),
-        parse_mode: "MarkdownV2",
-      });
+      const res = await sendPost(env, parts, tags, brand);
       if (res.ok) posted += chunk.length;
     }
     return posted;
@@ -208,11 +222,7 @@ async function postConfigs(env, configs) {
       const name = row.flag ? `[${row.flag}]${brand}` : brand;
       return renameConfig(row.cfg, name);
     });
-    const res = await tg(env, "sendMessage", {
-      chat_id: env.TARGET_CHANNEL,
-      text: postText(parts, tags, brand),
-      parse_mode: "MarkdownV2",
-    });
+    const res = await sendPost(env, parts, tags, brand);
     if (!res.ok) {
       // Sending failed: put the claimed batch back for a later retry.
       for (const row of batch) {
