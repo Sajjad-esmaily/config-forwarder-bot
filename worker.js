@@ -183,10 +183,14 @@ async function postConfigs(env, configs) {
   // 2) Flush full batches of 5, oldest first.
   let posted = 0;
   while (true) {
+    // Atomically claim one full batch: concurrent runs (cron + userbot)
+    // cannot take the same rows, so a batch is posted exactly once.
     const rows = await env.DB.prepare(
-      "SELECT id, cfg, flag, name_fa, name_en FROM pending ORDER BY id LIMIT ?"
-    ).bind(BATCH).all();
-    const batch = rows.results || [];
+      "DELETE FROM pending WHERE id IN (SELECT id FROM pending ORDER BY id LIMIT ?) " +
+      "AND (SELECT COUNT(*) FROM pending) >= ? " +
+      "RETURNING id, cfg, flag, name_fa, name_en"
+    ).bind(BATCH, BATCH).all();
+    const batch = (rows.results || []).sort((a, b) => a.id - b.id);
     if (batch.length < BATCH) break;
     const tags = new Set();
     const parts = batch.map((row) => {
@@ -199,9 +203,15 @@ async function postConfigs(env, configs) {
       text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n" + brand,
       parse_mode: "Markdown",
     });
-    if (!res.ok) break; // keep the batch queued; next run retries
-    const ids = batch.map((row) => row.id).join(",");
-    await env.DB.prepare(`DELETE FROM pending WHERE id IN (${ids})`).run();
+    if (!res.ok) {
+      // Sending failed: put the claimed batch back for a later retry.
+      for (const row of batch) {
+        await env.DB.prepare(
+          "INSERT INTO pending (cfg, flag, name_fa, name_en) VALUES (?, ?, ?, ?)"
+        ).bind(row.cfg, row.flag, row.name_fa, row.name_en).run();
+      }
+      break;
+    }
     posted += batch.length;
     await new Promise((r) => setTimeout(r, 1000));
   }
