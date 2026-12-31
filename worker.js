@@ -256,6 +256,22 @@ async function scanPublicChannels(env) {
   }
 }
 
+
+// Allowed group/channel IDs live in D1 (private), never in the repo.
+// Manage them from private chat with the bot (admin only):
+//   /allow -1001234567890   /deny -1001234567890   /allowed
+async function allowedChatIds(env) {
+  const ids = new Set((env.SOURCE_CHAT_IDS || "")
+    .split(",").map((x) => x.trim()).filter(Boolean));
+  if (env.DB) {
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS allowed_chats (chat_id TEXT PRIMARY KEY)").run();
+    const rows = await env.DB.prepare("SELECT chat_id FROM allowed_chats").all();
+    for (const row of rows.results || []) ids.add(String(row.chat_id));
+  }
+  return ids;
+}
+
 export default {
   async scheduled(event, env, ctx) {
     // Cron minimum is 1 minute; scan twice per run for an effective
@@ -303,6 +319,28 @@ export default {
     if (message.chat.type === "private") {
       const admins = (env.ADMIN_IDS || env.ADMIN_ID || "")
         .split(",").map((x) => x.trim()).filter(Boolean);
+      if (admins.includes(String(message.from.id)) && env.DB &&
+          /^\/(allow|deny|allowed)\b/.test(text)) {
+        await env.DB.prepare(
+          "CREATE TABLE IF NOT EXISTS allowed_chats (chat_id TEXT PRIMARY KEY)").run();
+        const arg = (text.split(/\s+/)[1] || "").trim();
+        if (text.startsWith("/allow") && /^-?\d+$/.test(arg)) {
+          await env.DB.prepare("INSERT OR IGNORE INTO allowed_chats (chat_id) VALUES (?)")
+            .bind(arg).run();
+          await tg(env, "sendMessage", { chat_id: chatId, text: `✅ Allowed: ${arg}` });
+        } else if (text.startsWith("/deny") && /^-?\d+$/.test(arg)) {
+          await env.DB.prepare("DELETE FROM allowed_chats WHERE chat_id = ?").bind(arg).run();
+          await tg(env, "sendMessage", { chat_id: chatId, text: `🚫 Removed: ${arg}` });
+        } else {
+          const rows = await env.DB.prepare("SELECT chat_id FROM allowed_chats").all();
+          const list = (rows.results || []).map((r) => r.chat_id);
+          await tg(env, "sendMessage", {
+            chat_id: chatId,
+            text: list.length ? "Allowed chats:\n" + list.join("\n") : "No allowed chats yet.",
+          });
+        }
+        return new Response("ok");
+      }
       if (admins.includes(String(message.from.id))) {
         const posted = await postConfigs(env, extractConfigs(text));
         await tg(env, "sendMessage", {
@@ -313,13 +351,9 @@ export default {
       }
       return new Response("ok");
     }
-    // Groups/channels: default deny. Only chats whose numeric ID is
-    // listed in SOURCE_CHAT_IDS may feed configs, so anyone adding the
-    // bot to their own group gets nothing posted.
-    const allowed = (env.SOURCE_CHAT_IDS || "")
-      .split(",").map((x) => x.trim()).filter(Boolean);
-    if (!allowed.includes(String(chatId))) return new Response("ok");
-    await postConfigs(env, extractConfigs(text));
+    // Groups/channels via webhook are ignored entirely. Group sources
+    // are read only by the userbot on Railway (its SOURCE_CHATS list is
+    // private there), so adding this bot to a group posts nothing.
     return new Response("ok");
   },
 };
