@@ -313,10 +313,12 @@ export default {
       }
       return new Response("ok");
     }
-    if (env.SOURCE_CHAT_IDS) {
-      const allowed = env.SOURCE_CHAT_IDS.split(",").map((s) => s.trim());
-      if (!allowed.includes(String(chatId))) return new Response("ok");
-    }
+    // Groups/channels: default deny. Only chats whose numeric ID is
+    // listed in SOURCE_CHAT_IDS may feed configs, so anyone adding the
+    // bot to their own group gets nothing posted.
+    const allowed = (env.SOURCE_CHAT_IDS || "")
+      .split(",").map((x) => x.trim()).filter(Boolean);
+    if (!allowed.includes(String(chatId))) return new Response("ok");
     await postConfigs(env, extractConfigs(text));
     return new Response("ok");
   },
