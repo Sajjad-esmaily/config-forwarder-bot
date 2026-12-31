@@ -153,7 +153,7 @@ async function postConfigs(env, configs) {
       }
       const res = await tg(env, "sendMessage", {
         chat_id: env.TARGET_CHANNEL,
-        text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n" + brand,
+        text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n> ✦ Join ➜ " + brand,
         parse_mode: "Markdown",
       });
       if (res.ok) posted += chunk.length;
@@ -200,7 +200,7 @@ async function postConfigs(env, configs) {
     });
     const res = await tg(env, "sendMessage", {
       chat_id: env.TARGET_CHANNEL,
-      text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n" + brand,
+      text: "```\n" + parts.join("\n") + "\n```" + (tags.size ? "\n" + [...tags].join(" ") : "") + "\n> ✦ Join ➜ " + brand,
       parse_mode: "Markdown",
     });
     if (!res.ok) {
